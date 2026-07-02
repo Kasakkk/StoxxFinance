@@ -4,8 +4,10 @@ import pandas as pd
 import numpy as np
 import joblib
 import plotly.graph_objects as go
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.preprocessing import StandardScaler
 
-# 1. Page Configuration (MUST be the first Streamlit command)
+# 1. Page Configuration
 st.set_page_config(
     page_title="AlphaQuant Elite Dashboard", 
     layout="wide", 
@@ -42,25 +44,52 @@ st.title("⚡ AlphaQuant Elite Dashboard")
 st.caption("Predictive Machine Learning Pipeline & Interactive Market Sandbox")
 st.markdown("---")
 
-# 2. 🛠️ AUTOMATIC PIPELINE COMPILATION
-# If the server doesn't see your saved artifacts, it will run your training file instantly!
-if not os.path.exists('model.pkl') or not os.path.exists('scaler.pkl'):
-    with st.spinner("🧠 Model components missing on server. Compiling core machine learning pipeline from training.py..."):
-        # Executes your exact training file found in your workspace
-        if os.path.exists('training.py'):
-            os.system('python training.py')
-        elif os.path.exists('train.py'):
-            os.system('python train.py')
-        else:
-            st.error("⚠️ Could not find a training file (`training.py` or `train.py`) to generate model artifacts.")
-            st.stop()
-
+# 2. ⚡ IN-MEMORY CORE TRAINING ENGINE (No .pkl file upload required!)
 @st.cache_resource
-def load_pipeline():
-    try:
-        return joblib.load('model.pkl'), joblib.load('scaler.pkl')
-    except Exception as e:
-        return None, None
+def get_trained_pipeline():
+    # If the files exist locally, just load them
+    if os.path.exists('model.pkl') and os.path.exists('scaler.pkl'):
+        try:
+            return joblib.load('model.pkl'), joblib.load('scaler.pkl')
+        except:
+            pass # Version mismatch? Fallback to native training below
+            
+    # If missing or mismatched, train instantly in the cloud memory space
+    with st.spinner("🧠 Training machine learning pipeline components directly on server..."):
+        df_train = pd.read_csv("stocks.csv")
+        df_train.columns = df_train.columns.str.strip().str.lower()
+        
+        if 'close' not in df_train.columns and 'adj close' in df_train.columns:
+            df_train['close'] = df_train['adj close']
+            
+        # Feature Engineering Pipeline
+        df_train['return'] = df_train['close'].pct_change()
+        df_train['high_low'] = df_train['high'] - df_train['low']
+        df_train['open_close'] = df_train['open'] - df_train['close']
+        df_train['vol_change'] = df_train['volume'].pct_change()
+        df_train['ma5'] = df_train['close'].rolling(5).mean()
+        df_train['ma10'] = df_train['close'].rolling(10).mean()
+        df_train['std5'] = df_train['close'].rolling(5).std()
+        df_train['std10'] = df_train['close'].rolling(10).std()
+        df_train['target'] = (df_train['close'].shift(-1) > df_train['close']).astype(int)
+        
+        df_train.dropna(inplace=True)
+        
+        features_list = ['return', 'high_low', 'open_close', 'vol_change', 'ma5', 'ma10', 'std5', 'std10']
+        X = df_train[features_list]
+        y = df_train['target']
+        
+        scaler_obj = StandardScaler()
+        X_scaled = scaler_obj.fit_transform(X)
+        
+        model_obj = RandomForestClassifier(n_estimators=100, random_state=42)
+        model_obj.fit(X_scaled, y)
+        
+        # Save them locally on the server for subsequent fast page loads
+        joblib.dump(model_obj, "model.pkl")
+        joblib.dump(scaler_obj, "scaler.pkl")
+        
+        return model_obj, scaler_obj
 
 @st.cache_data
 def load_stock_data():
@@ -69,18 +98,14 @@ def load_stock_data():
     df['date'] = pd.to_datetime(df['date'], format='%d-%m-%Y')
     return df.sort_values('date').reset_index(drop=True)
 
-model, scaler = load_pipeline()
+# Initialize pipeline and data
+model, scaler = get_trained_pipeline()
 df_stocks = load_stock_data()
-
-if model is None or scaler is None:
-    st.error("⚠️ Error loading pipeline components. Please check your training script outputs.")
-    st.stop()
 
 # --- SIDEBAR: DATE SELECTION ---
 st.sidebar.header("🎯 Context Engine")
 available_dates = df_stocks['date'].dt.strftime('%Y-%m-%d').unique()
 
-# Smart default setting to the latest historical entry
 selected_date_str = st.sidebar.selectbox(
     "Select Baseline Date Context:", 
     available_dates, 
@@ -93,14 +118,12 @@ if target_idx < 11:
     st.sidebar.warning("Insufficient history on this date context for rolling feature calculations.")
     st.stop()
 
-# Extract a dataframe slice up to the chosen date
 df_slice = df_stocks.iloc[:target_idx + 1].copy()
 current_row = df_slice.iloc[-1]
 
 # --- SIDEBAR: WHAT-IF MARKET SIMULATOR ---
 st.sidebar.markdown("---")
 st.sidebar.header("🛠️ 'What-If' Parameter Sandbox")
-st.sidebar.caption("Override the baseline market figures to test how the model responds to hypothetical shifts:")
 
 sim_close = st.sidebar.slider("Simulated Close Price ($)", float(current_row['close']*0.8), float(current_row['close']*1.2), float(current_row['close']))
 sim_open = st.sidebar.slider("Simulated Open Price ($)", float(current_row['open']*0.8), float(current_row['open']*1.2), float(current_row['open']))
@@ -108,10 +131,9 @@ sim_high = st.sidebar.slider("Simulated High Price ($)", float(current_row['high
 sim_low = st.sidebar.slider("Simulated Low Price ($)", float(current_row['low']*0.8), float(current_row['low']*1.2), float(current_row['low']))
 sim_vol = st.sidebar.number_input("Simulated Volume", value=int(current_row['volume']), step=100000)
 
-# Inject simulated inputs into our feature engineering sequence
 df_slice.loc[df_slice.index[-1], ['open', 'high', 'low', 'close', 'volume']] = [sim_open, sim_high, sim_low, sim_close, sim_vol]
 
-# --- LIVE FEATURE ENGINEERING (MATCHING training.py EXACTLY) ---
+# --- LIVE FEATURE ENGINEERING ---
 df_slice['return'] = df_slice['close'].pct_change()
 df_slice['high_low'] = df_slice['high'] - df_slice['low']
 df_slice['open_close'] = df_slice['open'] - df_slice['close']
@@ -169,7 +191,6 @@ kpi4.markdown(f'<div class="metric-card"><div class="metric-title">5-Day Rolling
 st.markdown("<br>", unsafe_allow_html=True)
 st.subheader("📈 Interactive Candlestick Visualization")
 
-# Display trailing 60 trading days for standard analysis clarity
 chart_df = df_slice.tail(60)
 
 fig = go.Figure()
