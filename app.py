@@ -1,18 +1,19 @@
+import os
 import streamlit as st
 import pandas as pd
 import numpy as np
 import joblib
-import plotly.graph_objects as gr
+import plotly.graph_objects as go
 
-# Page styling and initialization
+# 1. Page Configuration (MUST be the first Streamlit command)
 st.set_page_config(
-    page_title="AlphaQuant Pro Dashboard", 
+    page_title="AlphaQuant Elite Dashboard", 
     layout="wide", 
     page_icon="⚡",
     initial_sidebar_state="expanded"
 )
 
-# Custom CSS for custom metric card styling
+# Custom CSS for Premium UI Metric Cards
 st.markdown("""
 <style>
     .metric-card {
@@ -38,30 +39,44 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚡ AlphaQuant Elite Dashboard")
-st.caption("Industrial-grade Predictive Machine Learning Pipeline & Interactive Market Sandbox")
+st.caption("Predictive Machine Learning Pipeline & Interactive Market Sandbox")
 st.markdown("---")
+
+# 2. 🛠️ AUTOMATIC PIPELINE COMPILATION
+# If the server doesn't see your saved artifacts, it will run your training file instantly!
+if not os.path.exists('model.pkl') or not os.path.exists('scaler.pkl'):
+    with st.spinner("🧠 Model components missing on server. Compiling core machine learning pipeline from training.py..."):
+        # Executes your exact training file found in your workspace
+        if os.path.exists('training.py'):
+            os.system('python training.py')
+        elif os.path.exists('train.py'):
+            os.system('python train.py')
+        else:
+            st.error("⚠️ Could not find a training file (`training.py` or `train.py`) to generate model artifacts.")
+            st.stop()
 
 @st.cache_resource
 def load_pipeline():
     try:
         return joblib.load('model.pkl'), joblib.load('scaler.pkl')
-    except:
+    except Exception as e:
         return None, None
 
 @st.cache_data
 def load_stock_data():
     df = pd.read_csv('stocks.csv')
+    df.columns = df.columns.str.strip().str.lower()
     df['date'] = pd.to_datetime(df['date'], format='%d-%m-%Y')
     return df.sort_values('date').reset_index(drop=True)
 
-clf, scaler = load_pipeline()
+model, scaler = load_pipeline()
 df_stocks = load_stock_data()
 
-if clf is None:
-    st.error("⚠️ Pipeline components missing. Run `train.py` first to generate your model artifacts.")
+if model is None or scaler is None:
+    st.error("⚠️ Error loading pipeline components. Please check your training script outputs.")
     st.stop()
 
-# --- SIDEBAR: CONTROLS & HISTORICAL BASELINE ---
+# --- SIDEBAR: DATE SELECTION ---
 st.sidebar.header("🎯 Context Engine")
 available_dates = df_stocks['date'].dt.strftime('%Y-%m-%d').unique()
 
@@ -74,8 +89,8 @@ selected_date_str = st.sidebar.selectbox(
 
 target_idx = df_stocks[df_stocks['date'] == pd.to_datetime(selected_date_str)].index[0]
 
-if target_idx < 15:
-    st.sidebar.warning("Insufficient history on this date context for RSI initialization.")
+if target_idx < 11:
+    st.sidebar.warning("Insufficient history on this date context for rolling feature calculations.")
     st.stop()
 
 # Extract a dataframe slice up to the chosen date
@@ -84,10 +99,9 @@ current_row = df_slice.iloc[-1]
 
 # --- SIDEBAR: WHAT-IF MARKET SIMULATOR ---
 st.sidebar.markdown("---")
-st.sidebar.header("🛠️ 'What-If' Parameter Simulator")
-st.sidebar.caption("Override the baseline market figures to evaluate stress test scenarios in real time:")
+st.sidebar.header("🛠️ 'What-If' Parameter Sandbox")
+st.sidebar.caption("Override the baseline market figures to test how the model responds to hypothetical shifts:")
 
-# Prefill input sliders with the actual historical data of that day
 sim_close = st.sidebar.slider("Simulated Close Price ($)", float(current_row['close']*0.8), float(current_row['close']*1.2), float(current_row['close']))
 sim_open = st.sidebar.slider("Simulated Open Price ($)", float(current_row['open']*0.8), float(current_row['open']*1.2), float(current_row['open']))
 sim_high = st.sidebar.slider("Simulated High Price ($)", float(current_row['high']*0.8), float(current_row['high']*1.2), float(current_row['high']))
@@ -97,34 +111,24 @@ sim_vol = st.sidebar.number_input("Simulated Volume", value=int(current_row['vol
 # Inject simulated inputs into our feature engineering sequence
 df_slice.loc[df_slice.index[-1], ['open', 'high', 'low', 'close', 'volume']] = [sim_open, sim_high, sim_low, sim_close, sim_vol]
 
-# --- LIVE FEATURE ENGINEERING PIPELINE ---
-df_slice['hl_ratio'] = df_slice['high'] / (df_slice['low'] + 1e-8)
-df_slice['co_ratio'] = df_slice['close'] / (df_slice['open'] + 1e-8)
-df_slice['return_1d'] = df_slice['close'].pct_change(1)
-df_slice['return_3d'] = df_slice['close'].pct_change(3)
+# --- LIVE FEATURE ENGINEERING (MATCHING training.py EXACTLY) ---
+df_slice['return'] = df_slice['close'].pct_change()
+df_slice['high_low'] = df_slice['high'] - df_slice['low']
+df_slice['open_close'] = df_slice['open'] - df_slice['close']
+df_slice['vol_change'] = df_slice['volume'].pct_change()
+df_slice['ma5'] = df_slice['close'].rolling(5).mean()
+df_slice['ma10'] = df_slice['close'].rolling(10).mean()
+df_slice['std5'] = df_slice['close'].rolling(5).std()
+df_slice['std10'] = df_slice['close'].rolling(10).std()
 
-df_slice['ma_5'] = df_slice['close'].rolling(5).mean()
-df_slice['ma_10'] = df_slice['close'].rolling(10).mean()
-df_slice['close_to_ma5'] = df_slice['close'] / (df_slice['ma_5'] + 1e-8)
-df_slice['close_to_ma10'] = df_slice['close'] / (df_slice['ma_10'] + 1e-8)
-df_slice['std_5'] = df_slice['close'].rolling(5).std() / (df_slice['ma_5'] + 1e-8)
-
-df_slice['volume_ma5'] = df_slice['volume'].rolling(5).mean()
-df_slice['volume_ratio'] = df_slice['volume'] / (df_slice['volume_ma5'] + 1e-8)
-
-delta = df_slice['close'].diff()
-gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-df_slice['rsi_14'] = 100 - (100 / (1 + (gain / (loss + 1e-8))))
-
-features = ['hl_ratio', 'co_ratio', 'return_1d', 'return_3d', 'close_to_ma5', 'close_to_ma10', 'std_5', 'volume_ratio', 'rsi_14']
+features = ['return', 'high_low', 'open_close', 'vol_change', 'ma5', 'ma10', 'std5', 'std10']
 inference_row = df_slice.iloc[-1:][features]
 
 # --- MAIN INTERFACE: ROW 1 (PREDICTIVE ENGINE) ---
 st.subheader("🔮 Machine Learning Inference Node")
 scaled_inputs = scaler.transform(inference_row)
-prediction = clf.predict(scaled_inputs)[0]
-probabilities = clf.predict_proba(scaled_inputs)[0]
+prediction = model.predict(scaled_inputs)[0]
+probabilities = model.predict_proba(scaled_inputs)[0]
 
 col_pred_1, col_pred_2 = st.columns([1, 2])
 
@@ -133,7 +137,7 @@ with col_pred_1:
         st.markdown(f"""
         <div class="metric-card" style="border-left: 5px solid #22c55e;">
             <div class="metric-title">Next-Day Directional Forecast</div>
-            <div class="metric-value" style="color: #22c55e;">📈 BULLISH SIGNAL</div>
+            <div class="metric-value" style="color: #22c55e;">📈 BULLISH DIRECTION</div>
             <p style="color: #94a3b8; font-size: 14px; margin-top: 10px;">Model Confidence: {probabilities[1]*100:.1f}%</p>
         </div>
         """, unsafe_allow_html=True)
@@ -141,7 +145,7 @@ with col_pred_1:
         st.markdown(f"""
         <div class="metric-card" style="border-left: 5px solid #ef4444;">
             <div class="metric-title">Next-Day Directional Forecast</div>
-            <div class="metric-value" style="color: #ef4444;">📉 BEARISH/FLAT</div>
+            <div class="metric-value" style="color: #ef4444;">📉 BEARISH / FLAT</div>
             <p style="color: #94a3b8; font-size: 14px; margin-top: 10px;">Model Confidence: {probabilities[0]*100:.1f}%</p>
         </div>
         """, unsafe_allow_html=True)
@@ -149,40 +153,34 @@ with col_pred_1:
 with col_pred_2:
     st.markdown("<br>", unsafe_allow_html=True)
     st.progress(float(probabilities[1]))
-    st.caption("🎯 **System Interpretation Spectrum:** Shifting sliders or changing the target baseline date recalibrates features instantaneously. Play with the sidebar to see exactly what threshold forces the model to shift gears.")
+    st.caption("🎯 **System Interpretation Spectrum:** Adjusting the sidebar sandbox values recalculates the pipeline inputs seamlessly, allowing real-time scenario simulation.")
 
 # --- MAIN INTERFACE: ROW 2 (KPI STRIPS) ---
 st.markdown("<br>", unsafe_allow_html=True)
-st.subheader("📊 Dynamic Quantitative Analytics")
+st.subheader("📊 Quantitative Snapshot")
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 
-rsi_val = df_slice['rsi_14'].iloc[-1]
-rsi_status = "⚡ Overbought" if rsi_val >= 70 else "📉 Oversold" if rsi_val <= 30 else "Neutral"
+kpi1.markdown(f'<div class="metric-card"><div class="metric-title">Close Price ($)</div><div class="metric-value">${sim_close:,.2f}</div></div>', unsafe_allow_html=True)
+kpi2.markdown(f'<div class="metric-card"><div class="metric-title">1-Day Metric Return</div><div class="metric-value">{inference_row["return"].iloc[-1]*100:+.2f}%</div></div>', unsafe_allow_html=True)
+kpi3.markdown(f'<div class="metric-card"><div class="metric-title">Intraday High-Low Spread</div><div class="metric-value">${inference_row["high_low"].iloc[-1]:.2f}</div></div>', unsafe_allow_html=True)
+kpi4.markdown(f'<div class="metric-card"><div class="metric-title">5-Day Rolling Volatility</div><div class="metric-value">${inference_row["std5"].iloc[-1]:.2f}</div></div>', unsafe_allow_html=True)
 
-kpi1.markdown(f'<div class="metric-card"><div class="metric-title">Simulated Close</div><div class="metric-value">${sim_close:,.2f}</div></div>', unsafe_allow_html=True)
-kpi2.markdown(f'<div class="metric-card"><div class="metric-title">RSI (14-Period)</div><div class="metric-value">{rsi_val:.1f} <span style="font-size:14px; color:#94a3b8;">({rsi_status})</span></div></div>', unsafe_allow_html=True)
-kpi3.markdown(f'<div class="metric-card"><div class="metric-title">Daily Volatility Span</div><div class="metric-value">{((sim_high/sim_low)-1)*100:.2f}%</div></div>', unsafe_allow_html=True)
-kpi4.markdown(f'<div class="metric-card"><div class="metric-title">Volume Velocity (Ratio)</div><div class="metric-value">{df_slice["volume_ratio"].iloc[-1]:.2f}x</div></div>', unsafe_allow_html=True)
-
-# --- MAIN INTERFACE: ROW 3 (INTERACTIVE GRAPHICS) ---
+# --- MAIN INTERFACE: ROW 3 (INTERACTIVE CHART) ---
 st.markdown("<br>", unsafe_allow_html=True)
-st.subheader("📈 Technical Chart Matrix")
+st.subheader("📈 Interactive Candlestick Visualization")
 
-# Show trailing 60 trading days for pristine visual clarity
+# Display trailing 60 trading days for standard analysis clarity
 chart_df = df_slice.tail(60)
 
-fig = gr.Figure()
-# Add Candlestick Layer
-fig.add_trace(gr.Candlestick(
+fig = go.Figure()
+fig.add_trace(go.Candlestick(
     x=chart_df['date'],
     open=chart_df['open'], high=chart_df['high'],
     low=chart_df['low'], close=chart_df['close'],
-    name="Market Price"
+    name="Candlestick Price"
 ))
-# Add 5-Day Fast MA Tracking Vector
-fig.add_trace(gr.Scatter(x=chart_df['date'], y=chart_df['ma_5'], name="Fast MA (5D)", line=dict(color='#38bdf8', width=1.5)))
-# Add 10-Day Slow MA Tracking Vector
-fig.add_trace(gr.Scatter(x=chart_df['date'], y=chart_df['ma_10'], name="Slow MA (10D)", line=dict(color='#fbbf24', width=1.5)))
+fig.add_trace(go.Scatter(x=chart_df['date'], y=chart_df['ma5'], name="MA (5-Day)", line=dict(color='#38bdf8', width=1.5)))
+fig.add_trace(go.Scatter(x=chart_df['date'], y=chart_df['ma10'], name="MA (10-Day)", line=dict(color='#fbbf24', width=1.5)))
 
 fig.update_layout(
     template="plotly_dark",
